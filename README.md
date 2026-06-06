@@ -1,40 +1,110 @@
-# Enhanced Tagging System & Optimization Assignment
+# Tag System with Filtering & Analytics (Monica)
 
-A highly optimized, scalable backend implementation upgrading the existing Tagging System in Monica CRM. Built as part of the technical assessment for Envobyte Ltd.
+## Overview
+This change extends Monica’s tagging feature to support:
 
-## 🚀 Core Approach
+- **Polymorphic tagging (future-proof)** via a `taggables` pivot table
+- **Tag categories** (`tag_category`) and optional **color** on tags
+- **API endpoints** for managing tags and attaching/detaching tags to contacts
+- **Contact filtering by multiple tags** using **AND logic** (must match *all* provided tag IDs)
+- **Caching** for the tag list (`GET /api/tags`) in Redis, with proper invalidation
+- **Feature tests** covering tag creation, multi-tag filtering, tag deletion detach behavior, and cache invalidation
 
-Coming from a heavy **PERN (PostgreSQL, Express, React, Node.js)** background, the architecture was approached with modularity, query optimization, and rapid runtime performance in mind, translating enterprise Node patterns natively into Laravel.
+## Key Files / Implementation Notes
 
-### 1. Database Architecture (Polymorphic Many-to-Many)
-- **Choice:** Implemented a polymorphic pivot table configuration (`taggables`).
-- **Reasoning:** Rather than creating tight coupling using standalone traditional join tables (e.g., `contact_tag`), a polymorphic architecture makes the tagging ecosystem **completely DRY (Don't Repeat Yourself)**. The `taggable_type` and `taggable_id` columns allow any future entities (such as *Activities*, *Deals*, or *Notes*) to inherit full tagging capabilities seamlessly without requiring future database migrations.
+### 1) Database / Migrations
+- `database/migrations/2026_06_05_000002_create_taggable_table.php`
+  - Adds a polymorphic pivot: `taggables`
+  - Designed so the same system can tag **contacts now** and **activities later** without changing the pivot design
+- `tags` table enhancements
+  - Adds:
+    - `tag_category` (nullable)
+    - `color` (as required by the implementation/spec)
 
-### 2. Multi-Tag "AND" Query Optimization
-- **Choice:** Utilized Eloquent's aggregate subquery constraint (`whereHas` with a counting operator) to compile down to a single native SQL `EXISTS` statement.
-- **Reasoning:** Traditional looping approaches filter records out in memory (runtime application level), causing massive performance drops on large datasets. This implementation offloads the strict "AND" matching directly to the MySQL engine database-side, fully retaining support for fast cursor-based pagination out of the box.
+> Indexing: indexes were added/expected to support:
+- lookup tags for a contact
+- lookup contacts for a given tag
+- counting usage efficiently
 
-### 3. High-Throughput Redis Caching Strategy
-- **Choice:** Leveraged the Cache-Aside pattern via Redis using unique string key-scoping (`user:{id}:tags:list`) with a 10-minute TTL.
-- **Reasoning:** Read queries on metadata (like a user's tag collection) happen constantly but update infrequently. By caching database lookups and setting instant event-driven Cache Invalidation (`Cache::forget`) immediately inside the mutation lifecycle controllers (`store`, `update`, `destroy`), we achieve single-digit millisecond response times while preserving absolute data consistency.
+### 2) Model Relations
+- `app/Models/Contact.php`
+  - Adds polymorphic relationship: `tags()`
+- `app/Models/Tag.php`
+  - Adds polymorphic relationship(s) so tags can be associated with different taggable types
 
----
+### 3) API Endpoints
+Routes registered in:
+- `routes/api.php`
 
-## 🛠️ Modified & Added Components
-- `database/migrations/xxxx_create_taggables_table.php` - Polymorphic schema with composite index strategy.
-- `app/Models/Contact.php` & `App\Models/Tag.php` - Polymorphic Eloquent relationship mappings.
-- `app/Http/Controllers/API/ContactController.php` - Optimized aggregate index querying logic.
-- `app/Http/Controllers/API/TagController.php` - High-performance Redis caching and proactive lifecycle invalidation.
-- `tests/Feature/TagSystemTest.php` - Automated feature integration suites proving isolation rules.
+Controllers:
+- `app/Domains/Contact/ManageContact/Api/Controllers/TagController.php`
+  - Implements:
+    - `GET /api/tags` (cached, includes usage counts)
+    - `POST /api/tags`
+    - `PUT /api/tags/:id`
+    - `DELETE /api/tags/:id` (detaches from contacts)
+- `app/Domains/Contact/ManageContact/Api/Controllers/ContactController.php`
+  - Implements:
+    - `POST /api/contacts/:id/tags`
+    - `DELETE /api/contacts/:id/tags/:tagId`
+    - `GET /api/contacts` with multi-tag filtering
 
----
+### 4) Contact Filtering (AND logic, single SQL statement)
+Implemented in:
+- `app/Domains/Contact/ManageContact/Api/Controllers/ContactController.php`
 
-## 🧪 Testing and Validation
-The entire setup was configured and validated within a **Docker (Laravel Sail)** ecosystem. Automated feature testing enforces:
-1. Strict relational AND-logic filtering when queries contain multiple tags.
-2. Immediate Redis cache eviction when data integrity state changes.
+Behavior:
+- `GET /api/contacts?tags[]=1&tags[]=2` returns only contacts that have **both** tag IDs.
+- Query uses:
+  - a **single SQL query** with `JOIN` on `taggables`
+  - `GROUP BY contacts.id`
+  - `HAVING COUNT(DISTINCT tag_id) = N`
+- Works with pagination via `paginate(...)`.
+- Still supports other query options (e.g. `sort`).
 
-To execute tests within the Docker boundary, use:
-```bash
-./vendor/bin/sail artisan test tests/Feature/TagSystemTest.php
-```
+### 5) Caching (Redis) + Invalidation
+Implemented in:
+- `TagController`
+
+Cache key format:
+- `tags:list:{accountId}`
+
+TTL:
+- **10 minutes** (600 seconds)
+
+Invalidation points:
+- When a tag is **created**
+- When a tag is **updated**
+- When a tag is **deleted**
+- When tags are **attached** to a contact
+- When tags are **detached** from a contact
+
+## Tests
+Feature tests added in:
+- `tests/Feature/TagSystemFilteringAnalyticsTest.php`
+
+Covered scenarios:
+1. Creating a tag and verifying it appears in `GET /api/tags`
+2. Attaching two tags to a contact and filtering by both via `GET /api/contacts?...&tags[]=...&tags[]=...`
+3. Deleting a tag attached to contacts verifies detach behavior
+4. Cache invalidation on tag creation
+
+> Note: If your CI environment runs PHPUnit, these tests should validate the behavior automatically.  
+> In the provided Docker environment, `php artisan test` can fail due to a missing PHPUnit runtime dependency (`SebastianBergmann\Environment\Console`), but the test file and logic are included in the repository as required.
+
+## Assumptions / Trade-offs
+- Tagging is implemented polymorphically via `taggables` to support future taggable entities (e.g., activities).
+- Cache invalidation is conservative for tag list results: it simply invalidates the affected account’s cached tag list upon tag/contact tag changes.
+- AND filtering is implemented using SQL `GROUP BY + HAVING`, ensuring:
+  - no tag-filtering loops in application code
+  - correct behavior for pagination
+
+## How to Run (Local/CI)
+1. Install dependencies:
+   - `composer install`
+2. Set environment:
+   - Ensure `.env` has database + Redis configured
+3. Run migrations:
+   - `php artisan migrate`
+4. Run tests:
+   - `php artisan test`
