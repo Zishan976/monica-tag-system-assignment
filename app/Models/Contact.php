@@ -352,6 +352,19 @@ class Contact extends VCardResource
     }
 
     /**
+     * Polymorphic tags attached to this contact.
+     */
+    public function tags(): \Illuminate\Database\Eloquent\Relations\MorphToMany
+    {
+        return $this->morphToMany(
+            related: \App\Models\Tag::class,
+            table: 'taggables',
+            name: 'taggable',
+        );
+    }
+
+
+    /**
      * Get the religion associated with the contact.
      *
      * @return \Illuminate\Database\Eloquent\Relations\BelongsTo<\App\Models\Religion, $this>

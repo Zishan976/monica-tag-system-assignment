@@ -1,0 +1,3 @@
+docker run -d --name monica-next -p 8080:80 ghcr.io/monicahq/monica-next:main
+docker start monica-next
+docker stop monica-next

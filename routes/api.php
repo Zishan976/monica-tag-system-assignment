@@ -22,4 +22,17 @@ Route::middleware('auth:sanctum')->name('api.')->group(function () {
 
     // vaults
     Route::apiResource('vaults', VaultController::class);
+
+    // tags
+    Route::get('tags', [\App\Domains\Contact\ManageContact\Api\Controllers\TagController::class, 'index']);
+    Route::post('tags', [\App\Domains\Contact\ManageContact\Api\Controllers\TagController::class, 'store']);
+    Route::put('tags/{id}', [\App\Domains\Contact\ManageContact\Api\Controllers\TagController::class, 'update']);
+    Route::delete('tags/{id}', [\App\Domains\Contact\ManageContact\Api\Controllers\TagController::class, 'destroy']);
+
+    // contacts (tags)
+    Route::get('contacts', [\App\Domains\Contact\ManageContact\Api\Controllers\ContactController::class, 'index']);
+    Route::post('contacts/{contactId}/tags', [\App\Domains\Contact\ManageContact\Api\Controllers\ContactController::class, 'attachTags']);
+    Route::delete('contacts/{contactId}/tags/{tagId}', [\App\Domains\Contact\ManageContact\Api\Controllers\ContactController::class, 'detachTag']);
 });
+
+
